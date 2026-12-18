@@ -192,6 +192,8 @@
     const FALLBACK_YEARS = [2026, 2027];
     const MONTHS_STORE = 'att_months_v1';   // 만들어진 달 목록 (이 기기에 저장 → 다음 접속 때 바로 표시)
     const EMP_STORE = 'att_emp_v1';         // "사번 기억하기" 를 켠 경우의 사번
+    const TRUST_STORE = 'att_trust_v1';     // 이 기기의 이름별 확인 기록
+    const TRUST_AFTER = 2;
 
     let EMP = '';                 // 접속한 사번 (이 화면을 닫으면 사라짐)
     let ME = null;                // { name, workplace }
@@ -238,6 +240,11 @@
     function openModal(id) { const m = $(id); m.style.display = 'flex'; requestAnimationFrame(() => requestAnimationFrame(() => m.classList.add('show'))); }
     function closeModal(id) { const m = $(id); m.classList.remove('show'); setTimeout(() => { if (!m.classList.contains('show')) m.style.display = 'none'; }, 260); }
     function showMsg(icon, title, text) { $('msgIcon').innerText = icon; $('msgTitle').innerText = title; $('msgText').innerText = text; openModal('msgModal'); }
+
+    function trustAll() { try { return JSON.parse(load(TRUST_STORE) || '{}') || {}; } catch (e) { return {}; } }
+    function trustGet(nk) { return trustAll()[nk] || null; }
+    function trustSet(nk, rec) { const all = trustAll(); if (rec) all[nk] = rec; else delete all[nk]; store(TRUST_STORE, JSON.stringify(all)); }
+    function trustToken(nk) { const r = trustGet(nk); return (r && r.tk && r.exp > Date.now()) ? r.tk : ''; }
 
     // ---------------- 만들어진 달 목록 ----------------
     function monthsOf(wp, y) { return (MONTHS && MONTHS[y] && MONTHS[y][wp]) || []; }
@@ -322,6 +329,8 @@
       $('workerNameScan').value = ME.name;
       $('calendarResultArea').style.display = 'none';
       showView('queryView');
+      const s = selectedYM();
+      runQuery(ME.name, s.y, s.m, wp, false);
     }
 
     function logout() {
@@ -377,7 +386,7 @@
       updateNav();
     }
 
-    async function runQuery(name, year, month, wp, scroll) {
+    async function runQuery(name, year, month, wp, scroll, typed) {
       if (!EMP) { logout(); return; }
       current = { name, year, month, wp };
       const nk = nameKey(name);
@@ -390,6 +399,7 @@
       try {
         const params = { action: 'att', emp: EMP, name: name, year: year, month: month, workplace: wp };
         if (pwMem[nk]) params.pw = pwMem[nk];
+        else if (trustToken(nk)) params.tk = trustToken(nk);
         data = await getJson(params);
       } catch (e) {
         if (seq === reqSeq) { hideLoading(); showNotice('📶', '연결이 원활하지 않습니다', '잠시 후 다시 조회해 주세요.'); }
@@ -399,14 +409,24 @@
       hideLoading();
 
       if (data.result === 'success') {
+        if (typed && data.tk) {
+          const rec = trustGet(nk) || { c: 0 };
+          rec.c = (rec.c || 0) + 1;
+          if (rec.c >= TRUST_AFTER) { rec.tk = data.tk; rec.exp = data.exp; }
+          trustSet(nk, rec);
+        }
         resultCache.set(key, data.schedule);
         drawCalendar(name, data.year, data.month, data.schedule);
         if (scroll) scrollToResult();
       } else if (data.result === 'needpw' || data.result === 'badpw') {
         delete pwMem[nk];
+        if (data.tkx) {
+          const rec = trustGet(nk);
+          if (rec) { delete rec.tk; delete rec.exp; if (data.tkx !== 'expired') rec.c = 0; trustSet(nk, rec); }
+        }
         const msg = data.result === 'badpw' ? `비밀번호가 맞지 않습니다. (남은 기회 ${data.left}번)` : '';
         const pw = await askPw(name, msg);
-        if (pw) { pwMem[nk] = pw; runQuery(name, year, month, wp, scroll); }
+        if (pw) { pwMem[nk] = pw; runQuery(name, year, month, wp, scroll, true); }
       } else if (data.result === 'pwlock') {
         delete pwMem[nk];
         showNotice('🔒', '잠시 조회할 수 없습니다', data.message || '비밀번호를 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요.');
